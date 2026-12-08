@@ -74,7 +74,7 @@ stdio (one process per client session):
 
 - **Server:** `get_server_info`
 - **Users and DMs:** `get_user_id_by_name`, `get_member_by_id`, `search_members`, `send_private_message`, `edit_private_message`, `delete_private_message`, `read_private_messages`
-- **Messages:** `send_message`, `edit_message`, `delete_message`, `read_messages`, `search_messages`, `add_reaction`, `remove_reaction`, `get_attachment`, `get_message`, `get_message_replies`
+- **Messages:** `send_message`, `edit_message`, `delete_message`, `read_messages`, `search_messages`, `add_reaction`, `remove_reaction`, `get_attachment`, `get_message`, `get_message_replies`, `set_message_image`
 - **Channels:** `create_text_channel`, `edit_text_channel`, `delete_channel`, `find_channel`, `list_channels`, `get_channel_info`, `move_channel`
 - **Categories:** `create_category`, `edit_category`, `delete_category`, `find_category`, `list_channels_in_category`
 - **Webhooks:** `create_webhook`, `delete_webhook`, `list_webhooks`, `send_webhook_message`
@@ -87,6 +87,8 @@ stdio (one process per client session):
 - **Threads:** `list_active_threads`, `list_threads`, `get_thread_info`
 - **Forums:** `create_forum_channel`, `edit_forum_channel`, `list_forum_channels`, `get_forum_channel_info`, `list_forum_tags`, `create_forum_post`, `list_forum_posts`, `modify_forum_post`
 - **Emojis:** `list_emojis`, `get_emoji_details`, `create_emoji`, `edit_emoji`, `delete_emoji`
+
+`set_message_image` is not in the upstream Java server: it shows an image (such as box art) on one of the bot's messages as an embed, without touching the message text, so it also works on messages already at the 2,000-character limit.
 
 Permission names accept the Discord API spelling (`SEND_MESSAGES`) and the JDA spelling (`MESSAGE_SEND`).
 
