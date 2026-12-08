@@ -102,6 +102,9 @@ const UPSTREAM_TOOLS: &[&str] = &[
     "delete_emoji",
 ];
 
+/// Tools this port adds on top of the upstream set.
+const EXTRA_TOOLS: &[&str] = &["set_message_image"];
+
 /// Requests the mock received: (method + path, headers, body).
 type Log = Arc<Mutex<Vec<(String, HeaderMap, Value)>>>;
 
@@ -205,12 +208,12 @@ async fn exposes_every_upstream_tool_with_schemas() {
     let h = Harness::new(None).await;
     let tools = h.client.list_all_tools().await.unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
-    for expected in UPSTREAM_TOOLS {
+    for expected in UPSTREAM_TOOLS.iter().chain(EXTRA_TOOLS) {
         assert!(names.contains(expected), "missing tool {expected}");
     }
     assert_eq!(
         names.len(),
-        UPSTREAM_TOOLS.len(),
+        UPSTREAM_TOOLS.len() + EXTRA_TOOLS.len(),
         "unexpected extra tools: {names:?}"
     );
     let send = tools.iter().find(|t| t.name == "send_message").unwrap();
