@@ -120,6 +120,23 @@ pub(crate) struct EditArgs {
     new_message: String,
 }
 
+/// Arguments for `set_message_image`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SetMessageImageArgs {
+    /// Discord channel or thread ID
+    #[serde(deserialize_with = "crate::args::string")]
+    channel_id: String,
+    /// Message ID (for a forum post's first message, the post ID)
+    #[serde(deserialize_with = "crate::args::string")]
+    message_id: String,
+    /// http(s) URL of the image; empty string removes the image embed
+    image_url: String,
+    /// Optional embed accent colour as hex, e.g. 2B5DAE
+    #[serde(default, deserialize_with = "crate::args::opt_string")]
+    color: Option<String>,
+}
+
 /// Arguments: channel and message.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -247,6 +264,43 @@ impl DiscordMcp {
         let guild = channel_guild(&self.discord, channel).await?;
         Ok(format!(
             "Message edited successfully. Message link: {}",
+            jump_url(guild.as_deref(), channel, message)
+        ))
+    }
+
+    #[tool(
+        description = "Show an image (such as box art) on one of the bot's messages as an embed, leaving the message text unchanged. An empty imageUrl removes the embeds"
+    )]
+    async fn set_message_image(
+        &self,
+        Parameters(a): Parameters<SetMessageImageArgs>,
+    ) -> Result<String> {
+        let channel = required(&a.channel_id, "channelId")?;
+        let message = required(&a.message_id, "messageId")?;
+        let url = a.image_url.trim();
+        let embeds = if url.is_empty() {
+            json!([])
+        } else {
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                return Err(invalid("imageUrl must be an http(s) URL"));
+            }
+            let mut embed = json!({ "image": { "url": url } });
+            if let Some(hex) = given(a.color.as_ref()) {
+                embed["color"] = json!(embed_color(hex)?);
+            }
+            json!([embed])
+        };
+        self.discord
+            .patch(
+                &format!("/channels/{channel}/messages/{message}"),
+                &json!({ "embeds": embeds }),
+                None,
+            )
+            .await?;
+        let guild = channel_guild(&self.discord, channel).await?;
+        Ok(format!(
+            "Message image {}. Message link: {}",
+            if url.is_empty() { "removed" } else { "set" },
             jump_url(guild.as_deref(), channel, message)
         ))
     }
@@ -496,9 +550,38 @@ impl DiscordMcp {
     }
 }
 
+/// Largest embed colour Discord accepts (24-bit RGB).
+const MAX_COLOR: u32 = 0xFF_FFFF;
+
+/// Parses an embed accent colour written as hex RGB, with or without a leading `#`.
+fn embed_color(hex: &str) -> Result<u32> {
+    u32::from_str_radix(hex.trim().trim_start_matches('#'), 16)
+        .ok()
+        .filter(|v| *v <= MAX_COLOR)
+        .ok_or_else(|| invalid("color must be a hex RGB value such as 2B5DAE"))
+}
+
 fn reaction_parts(a: &ReactionArgs) -> Result<(&str, &str, String)> {
     let channel = required(&a.channel_id, "channelId")?;
     let message = required(&a.message_id, "messageId")?;
     let emoji = required(&a.emoji, "emoji")?;
     Ok((channel, message, encode(&reaction_emoji(emoji))))
+}
+
+#[cfg(test)]
+mod embed_color_tests {
+    use super::embed_color;
+
+    #[test]
+    fn parses_hex_with_or_without_hash() {
+        assert_eq!(embed_color("003791").unwrap(), 0x00_3791);
+        assert_eq!(embed_color(" #2B5DAE ").unwrap(), 0x2B_5DAE);
+    }
+
+    #[test]
+    fn rejects_bad_or_too_large_values() {
+        assert!(embed_color("zzz").is_err());
+        assert!(embed_color("1000000").is_err());
+        assert!(embed_color("").is_err());
+    }
 }
