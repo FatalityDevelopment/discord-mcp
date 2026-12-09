@@ -22,6 +22,7 @@ Differences from the Java server:
 | `MCP_HOST` | `127.0.0.1` | HTTP bind address (`0.0.0.0` in Docker) |
 | `MCP_PORT` / `PORT` | `8085` | HTTP port |
 | `MCP_ALLOWED_HOSTS` | none | Extra `Host` header values to accept, comma-separated (`*` = any). `localhost`/`127.0.0.1` are always allowed |
+| `DISCORD_UPLOAD_DIR` | none | The only folder `send_message` and `create_forum_post` may attach files from. File uploads are off when unset |
 | `RUST_LOG` | `info` | Log filter. Logs always go to stderr |
 
 The bot needs the **Server Members** privileged intent enabled in the Developer Portal for
@@ -72,7 +73,7 @@ stdio (one process per client session):
 
 ## Tools
 
-- **Server:** `get_server_info`
+- **Server:** `get_server_info`, `get_onboarding`, `update_onboarding`
 - **Users and DMs:** `get_user_id_by_name`, `get_member_by_id`, `search_members`, `send_private_message`, `edit_private_message`, `delete_private_message`, `read_private_messages`
 - **Messages:** `send_message`, `edit_message`, `delete_message`, `read_messages`, `search_messages`, `add_reaction`, `remove_reaction`, `get_attachment`, `get_message`, `get_message_replies`, `set_message_image`
 - **Channels:** `create_text_channel`, `edit_text_channel`, `delete_channel`, `find_channel`, `list_channels`, `get_channel_info`, `move_channel`
@@ -87,6 +88,8 @@ stdio (one process per client session):
 - **Threads:** `list_active_threads`, `list_threads`, `get_thread_info`
 - **Forums:** `create_forum_channel`, `edit_forum_channel`, `list_forum_channels`, `get_forum_channel_info`, `list_forum_tags`, `create_forum_post`, `list_forum_posts`, `modify_forum_post`
 - **Emojis:** `list_emojis`, `get_emoji_details`, `create_emoji`, `edit_emoji`, `delete_emoji`
+
+Additions to upstream tools: `send_message` and `create_forum_post` take an optional `files` list (local files, attached to the message; needs `DISCORD_UPLOAD_DIR`), and `edit_forum_channel` can replace a forum's `tags` (a JSON list; tags that keep their name keep their ID) and set its `defaultReaction`. `get_onboarding` and `update_onboarding` are new: they read and replace the server's onboarding questions and default channels.
 
 `set_message_image` is not in the upstream Java server: it shows an image (such as box art) on one of the bot's messages as an embed, without touching the message text, so it also works on messages already at the 2,000-character limit.
 

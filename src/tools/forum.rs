@@ -152,6 +152,14 @@ pub(crate) struct EditForumArgs {
     /// Default layout: LIST_VIEW or GALLERY_VIEW
     #[serde(default)]
     default_layout: Option<String>,
+    /// Replace the forum's tags: JSON array of {"name", optional "emoji", optional
+    /// "moderated"}, e.g. [{"name":"PS2","emoji":"🎮"}]. Tags matching an existing
+    /// name keep their ID; tags left out are removed. Up to 20, names up to 20 characters.
+    #[serde(default)]
+    tags: Option<String>,
+    /// Default reaction emoji for new posts (unicode or <:name:id>); empty string removes it
+    #[serde(default)]
+    default_reaction: Option<String>,
     /// Reason for audit log
     #[serde(default)]
     reason: Option<String>,
@@ -174,6 +182,72 @@ pub(crate) struct CreatePostArgs {
     /// Comma-separated tag IDs to apply
     #[serde(default, deserialize_with = "crate::args::opt_string")]
     tag_ids: Option<String>,
+    /// Optional comma-separated local files to attach to the first message (up to
+    /// 10). Uploads must be enabled with DISCORD_UPLOAD_DIR; relative paths resolve inside it.
+    #[serde(default, deserialize_with = "crate::args::opt_string")]
+    files: Option<String>,
+}
+
+/// One forum tag, as given to `edit_forum_channel`'s `tags`.
+#[derive(Debug, Deserialize)]
+struct TagSpec {
+    name: String,
+    #[serde(default)]
+    emoji: Option<String>,
+    #[serde(default)]
+    moderated: bool,
+}
+
+/// Most tags a forum can have, and the longest tag name.
+const MAX_TAGS: usize = 20;
+const MAX_TAG_NAME: usize = 20;
+
+/// Emoji fields for a tag or default reaction: a custom emoji (`<:name:id>`,
+/// `name:id`) by ID, anything else as a unicode emoji.
+fn emoji_fields(emoji: Option<&str>) -> Value {
+    match emoji.map(str::trim).filter(|e| !e.is_empty()) {
+        None => json!({ "emoji_id": null, "emoji_name": null }),
+        Some(e) => match crate::model::reaction_emoji(e).rsplit_once(':') {
+            Some((_, id)) if id.chars().all(|c| c.is_ascii_digit()) => {
+                json!({ "emoji_id": id, "emoji_name": null })
+            }
+            _ => json!({ "emoji_id": null, "emoji_name": e }),
+        },
+    }
+}
+
+/// Builds `available_tags` from a JSON list of tags. A tag whose name matches
+/// one the forum already has (ignoring case) keeps that tag's ID, so posts
+/// keep it.
+fn tag_list(spec: &str, current: &[Value]) -> Result<Value> {
+    let specs: Vec<TagSpec> = serde_json::from_str(spec).map_err(|e| {
+        invalid(format!(
+            "tags must be a JSON array like [{{\"name\":\"PS2\",\"emoji\":\"🎮\"}}]: {e}"
+        ))
+    })?;
+    if specs.len() > MAX_TAGS {
+        return Err(invalid(format!("A forum can have at most {MAX_TAGS} tags")));
+    }
+    let mut out = Vec::with_capacity(specs.len());
+    for t in &specs {
+        let name = t.name.trim();
+        if name.is_empty() || name.chars().count() > MAX_TAG_NAME {
+            return Err(invalid(format!(
+                "Tag name {name:?} must be 1-{MAX_TAG_NAME} characters"
+            )));
+        }
+        let mut tag = emoji_fields(t.emoji.as_deref());
+        tag["name"] = json!(name);
+        tag["moderated"] = json!(t.moderated);
+        if let Some(old) = current
+            .iter()
+            .find(|c| s(c, "name").eq_ignore_ascii_case(name))
+        {
+            tag["id"] = json!(s(old, "id"));
+        }
+        out.push(tag);
+    }
+    Ok(Value::Array(out))
 }
 
 /// Arguments for `modify_forum_post`.
@@ -235,11 +309,23 @@ impl DiscordMcp {
     }
 
     #[tool(
-        description = "Edit settings of a forum channel (name, topic, nsfw, slowmode, category, position, default sort, default layout)"
+        description = "Edit settings of a forum channel (name, topic, nsfw, slowmode, category, position, default sort, default layout, tags, default reaction)"
     )]
     async fn edit_forum_channel(&self, Parameters(a): Parameters<EditForumArgs>) -> Result<String> {
         let (_, c) = self.forum(a.guild_id.as_ref(), &a.channel_id).await?;
+        let available_tags = given(a.tags.as_ref())
+            .map(|spec| tag_list(spec, &tags(&c)))
+            .transpose()?;
+        let default_reaction = a.default_reaction.as_deref().map(|e| {
+            if e.trim().is_empty() {
+                Value::Null
+            } else {
+                emoji_fields(Some(e))
+            }
+        });
         let body = Body::default()
+            .opt("available_tags", available_tags)
+            .opt("default_reaction_emoji", default_reaction)
             .opt("name", given(a.name.as_ref()))
             .opt("topic", a.topic.as_deref())
             .opt("nsfw", a.nsfw)
@@ -352,7 +438,7 @@ impl DiscordMcp {
     }
 
     #[tool(
-        description = "Create a new forum post (thread) with an initial message in a forum channel"
+        description = "Create a new forum post (thread) with an initial message in a forum channel, optionally with local files attached (needs DISCORD_UPLOAD_DIR)"
     )]
     async fn create_forum_post(&self, Parameters(a): Parameters<CreatePostArgs>) -> Result<String> {
         let (_, c) = self.forum(a.guild_id.as_ref(), &a.channel_id).await?;
@@ -366,14 +452,16 @@ impl DiscordMcp {
         {
             return Err(invalid(format!("Tag {bad} does not exist in this forum")));
         }
-        let post = self
-            .discord
-            .post(
-                &format!("/channels/{}/threads", s(&c, "id")),
-                &json!({ "name": title, "message": { "content": a.message }, "applied_tags": applied }),
-                None,
-            )
-            .await?;
+        let path = format!("/channels/{}/threads", s(&c, "id"));
+        let body =
+            json!({ "name": title, "message": { "content": a.message }, "applied_tags": applied });
+        let post = match given(a.files.as_ref()) {
+            Some(files) => {
+                let files = self.discord.read_uploads(files).await?;
+                self.discord.post_files(&path, &body, &files, None).await?
+            }
+            None => self.discord.post(&path, &body, None).await?,
+        };
         Ok(format!(
             "Created forum post **{}** (ID: {}) in forum {}. Use the post ID as channelId to read or send messages.",
             s(&post, "name"),
@@ -438,5 +526,38 @@ impl DiscordMcp {
             )
             .await?;
         Ok(format!("Updated forum post:\n{}", thread_line(&updated)))
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    // Test helpers: a failed unwrap is a failed test.
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn tags_keep_existing_ids_and_parse_emoji() {
+        let current = vec![json!({ "id": "9", "name": "PS2" })];
+        let list = tag_list(
+            r#"[{"name":"ps2","emoji":"🎮"},{"name":"NDS","emoji":"<:ds:123>","moderated":true},{"name":"Guide"}]"#,
+            &current,
+        )
+        .unwrap();
+        assert_eq!(list[0]["id"], "9");
+        assert_eq!(list[0]["emoji_name"], "🎮");
+        assert!(list[1].get("id").is_none());
+        assert_eq!(list[1]["emoji_id"], "123");
+        assert_eq!(list[1]["moderated"], true);
+        assert!(list[2]["emoji_name"].is_null());
+    }
+
+    #[test]
+    fn bad_tag_lists_are_refused() {
+        assert!(tag_list("not json", &[]).is_err());
+        assert!(tag_list(r#"[{"name":""}]"#, &[]).is_err());
+        assert!(tag_list(r#"[{"name":"a name that is far too long"}]"#, &[]).is_err());
+        let many: Vec<String> = (0..21).map(|i| format!(r#"{{"name":"t{i}"}}"#)).collect();
+        assert!(tag_list(&format!("[{}]", many.join(",")), &[]).is_err());
     }
 }
