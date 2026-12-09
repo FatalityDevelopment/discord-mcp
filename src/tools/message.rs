@@ -104,6 +104,10 @@ pub(crate) struct SendArgs {
     channel_id: String,
     /// Message content
     message: String,
+    /// Optional comma-separated local files to attach (up to 10). Uploads must be
+    /// enabled with DISCORD_UPLOAD_DIR; relative paths resolve inside it.
+    #[serde(default, deserialize_with = "crate::args::opt_string")]
+    files: Option<String>,
 }
 
 /// Arguments: channel, message and new content.
@@ -230,18 +234,26 @@ pub(crate) struct RepliesArgs {
 
 #[tool_router(router = message_router, vis = "pub(crate)")]
 impl DiscordMcp {
-    #[tool(description = "Send a message to a specific channel")]
+    #[tool(
+        description = "Send a message to a specific channel, optionally with local files attached (needs DISCORD_UPLOAD_DIR)"
+    )]
     async fn send_message(&self, Parameters(a): Parameters<SendArgs>) -> Result<String> {
         let channel = required(&a.channel_id, "channelId")?;
         required(&a.message, "message")?;
-        let sent = self
-            .discord
-            .post(
-                &format!("/channels/{channel}/messages"),
-                &content_body(&a.message),
-                None,
-            )
-            .await?;
+        let path = format!("/channels/{channel}/messages");
+        let sent = match given(a.files.as_ref()) {
+            Some(files) => {
+                let files = self.discord.read_uploads(files).await?;
+                self.discord
+                    .post_files(&path, &content_body(&a.message), &files, None)
+                    .await?
+            }
+            None => {
+                self.discord
+                    .post(&path, &content_body(&a.message), None)
+                    .await?
+            }
+        };
         let guild = channel_guild(&self.discord, channel).await?;
         Ok(format!(
             "Message sent successfully. Message link: {}",
