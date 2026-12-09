@@ -28,6 +28,9 @@ pub struct Config {
     /// Extra `Host` header values accepted by the HTTP transport
     /// (`MCP_ALLOWED_HOSTS`, comma-separated; `*` accepts any).
     pub allowed_hosts: Vec<String>,
+    /// The only folder files may be uploaded from (`DISCORD_UPLOAD_DIR`);
+    /// uploads are off when unset.
+    pub upload_dir: Option<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for Config {
@@ -40,6 +43,7 @@ impl std::fmt::Debug for Config {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("allowed_hosts", &self.allowed_hosts)
+            .field("upload_dir", &self.upload_dir)
             .finish()
     }
 }
@@ -93,6 +97,7 @@ impl Config {
             allowed_hosts: var("MCP_ALLOWED_HOSTS")
                 .map(|h| crate::args::csv(&h))
                 .unwrap_or_default(),
+            upload_dir: var("DISCORD_UPLOAD_DIR").map(std::path::PathBuf::from),
         })
     }
 }
