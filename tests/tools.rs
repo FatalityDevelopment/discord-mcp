@@ -103,7 +103,7 @@ const UPSTREAM_TOOLS: &[&str] = &[
 ];
 
 /// Tools this port adds on top of the upstream set.
-const EXTRA_TOOLS: &[&str] = &["set_message_image"];
+const EXTRA_TOOLS: &[&str] = &["set_message_image", "get_onboarding", "update_onboarding"];
 
 /// Requests the mock received: (method + path, headers, body).
 type Log = Arc<Mutex<Vec<(String, HeaderMap, Value)>>>;

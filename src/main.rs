@@ -42,7 +42,8 @@ async fn main() -> ExitCode {
 }
 
 async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
-    let discord = Discord::new(config.token.clone(), config.default_guild_id.clone())?;
+    let discord = Discord::new(config.token.clone(), config.default_guild_id.clone())?
+        .with_upload_dir(config.upload_dir.clone());
     check_token(&discord).await?;
     let server = DiscordMcp::new(discord);
     tracing::info!(tools = server.tools().len(), "Discord MCP server ready");

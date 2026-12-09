@@ -6,6 +6,7 @@
 //! and turns Discord's error bodies into [`Error::Api`].
 
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -19,6 +20,28 @@ pub const API_BASE: &str = "https://discord.com/api/v10";
 
 /// How many times a rate-limited request is retried before giving up.
 const MAX_RATE_LIMIT_RETRIES: u32 = 5;
+
+/// Most files Discord accepts on one message.
+pub const MAX_FILES: usize = 10;
+/// Largest file accepted for upload (Discord's limit for servers without boosts).
+pub const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
+/// A local file to attach to a message.
+#[derive(Debug, Clone)]
+pub struct Upload {
+    /// File name shown in Discord.
+    pub filename: String,
+    /// File contents.
+    pub bytes: Vec<u8>,
+}
+
+/// A request body: JSON, or JSON plus attached files (multipart).
+#[derive(Clone, Copy)]
+enum Payload<'a> {
+    None,
+    Json(&'a Value),
+    Files(&'a Value, &'a [Upload]),
+}
 
 /// Characters left as-is in path segments (RFC 3986 unreserved).
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -39,6 +62,7 @@ pub struct Discord {
     token: String,
     api_base: String,
     default_guild_id: Option<String>,
+    upload_dir: Option<PathBuf>,
 }
 
 impl Discord {
@@ -57,7 +81,72 @@ impl Discord {
             token: token.into(),
             api_base: API_BASE.to_owned(),
             default_guild_id: default_guild_id.filter(|g| !g.trim().is_empty()),
+            upload_dir: None,
         })
+    }
+
+    /// Allows file uploads from this folder (`DISCORD_UPLOAD_DIR`). Without
+    /// one, tools refuse to attach files, so a client cannot send arbitrary
+    /// local files to Discord.
+    #[must_use]
+    pub fn with_upload_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.upload_dir = dir;
+        self
+    }
+
+    /// Reads comma-separated file paths for upload. Relative paths are
+    /// resolved against the upload folder, and every file must lie inside it.
+    pub async fn read_uploads(&self, paths: &str) -> Result<Vec<Upload>> {
+        let dir = self.upload_dir.as_deref().ok_or_else(|| {
+            invalid("File uploads are off: set DISCORD_UPLOAD_DIR to the folder files may be uploaded from")
+        })?;
+        let root = tokio::fs::canonicalize(dir).await.map_err(|e| {
+            invalid(format!(
+                "DISCORD_UPLOAD_DIR {} cannot be opened: {e}",
+                dir.display()
+            ))
+        })?;
+        let list = crate::args::csv(paths);
+        if list.len() > MAX_FILES {
+            return Err(invalid(format!(
+                "At most {MAX_FILES} files can be attached to one message"
+            )));
+        }
+        let mut out = Vec::with_capacity(list.len());
+        for given in &list {
+            let path = resolve_upload(&root, Path::new(given)).await?;
+            let size = tokio::fs::metadata(&path)
+                .await
+                .map_err(|e| invalid(format!("{given}: {e}")))?
+                .len();
+            if size > MAX_FILE_BYTES {
+                return Err(invalid(format!(
+                    "{given} is {size} bytes; the limit is {MAX_FILE_BYTES}"
+                )));
+            }
+            let bytes = tokio::fs::read(&path)
+                .await
+                .map_err(|e| invalid(format!("{given}: {e}")))?;
+            let filename = path
+                .file_name()
+                .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
+            out.push(Upload { filename, bytes });
+        }
+        Ok(out)
+    }
+
+    /// `POST` a JSON body with files attached (`multipart/form-data`). The
+    /// payload gets an `attachments` list naming the files in order.
+    pub async fn post_files(
+        &self,
+        path: &str,
+        payload: &Value,
+        files: &[Upload],
+        reason: Option<&str>,
+    ) -> Result<Value> {
+        let payload = with_attachments(payload, files);
+        self.send(Method::POST, path, Payload::Files(&payload, files), reason)
+            .await
     }
 
     /// Points the client at another API base URL (used by tests).
@@ -119,6 +208,17 @@ impl Discord {
         body: Option<&Value>,
         reason: Option<&str>,
     ) -> Result<Value> {
+        let payload = body.map_or(Payload::None, Payload::Json);
+        self.send(method, path, payload, reason).await
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        payload: Payload<'_>,
+        reason: Option<&str>,
+    ) -> Result<Value> {
         let url = format!("{}{path}", self.api_base);
         let mut attempt = 0;
         loop {
@@ -129,8 +229,11 @@ impl Discord {
             if let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) {
                 req = req.header("X-Audit-Log-Reason", encode(reason));
             }
-            if let Some(body) = body {
-                req = req.json(body);
+            match payload {
+                Payload::None => {}
+                Payload::Json(body) => req = req.json(body),
+                // A form is consumed by the request, so it is rebuilt on every retry.
+                Payload::Files(body, files) => req = req.multipart(form(body, files)?),
             }
             let response = req.send().await?;
             let status = response.status();
@@ -167,6 +270,61 @@ impl Discord {
             }
         }
     }
+}
+
+/// Resolves an upload path against the upload folder and checks that it stays
+/// inside it (no `..` or symlink escapes).
+async fn resolve_upload(root: &Path, given: &Path) -> Result<PathBuf> {
+    let joined = if given.is_absolute() {
+        given.to_path_buf()
+    } else {
+        root.join(given)
+    };
+    let path = tokio::fs::canonicalize(&joined)
+        .await
+        .map_err(|e| invalid(format!("{}: {e}", given.display())))?;
+    if !path.starts_with(root) {
+        return Err(invalid(format!(
+            "{} is outside DISCORD_UPLOAD_DIR",
+            given.display()
+        )));
+    }
+    if !path.is_file() {
+        return Err(invalid(format!("{} is not a file", given.display())));
+    }
+    Ok(path)
+}
+
+/// Adds Discord's `attachments` list (one entry per file, in order) to a
+/// payload: inside its `message` object when it has one (a forum post),
+/// otherwise at the top level.
+fn with_attachments(payload: &Value, files: &[Upload]) -> Value {
+    let mut payload = payload.clone();
+    let list: Vec<Value> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| serde_json::json!({ "id": i, "filename": f.filename }))
+        .collect();
+    let target = if payload.get("message").is_some_and(Value::is_object) {
+        payload.get_mut("message")
+    } else {
+        Some(&mut payload)
+    };
+    if let Some(Value::Object(map)) = target {
+        map.insert("attachments".to_owned(), Value::Array(list));
+    }
+    payload
+}
+
+/// Builds the multipart form: `payload_json`, then `files[i]`.
+fn form(payload: &Value, files: &[Upload]) -> Result<reqwest::multipart::Form> {
+    let json = reqwest::multipart::Part::text(payload.to_string()).mime_str("application/json")?;
+    let mut form = reqwest::multipart::Form::new().part("payload_json", json);
+    for (i, f) in files.iter().enumerate() {
+        let part = reqwest::multipart::Part::bytes(f.bytes.clone()).file_name(f.filename.clone());
+        form = form.part(format!("files[{i}]"), part);
+    }
+    Ok(form)
 }
 
 /// The ID used as an `after` cursor: members and bans nest it under `user`.
@@ -244,4 +402,87 @@ pub fn n(value: &Value, key: &str) -> i64 {
 /// Reads a bool field, or `false`.
 pub fn b(value: &Value, key: &str) -> bool {
     value.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod upload_tests {
+    // Test helpers: a failed unwrap is a failed test.
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use serde_json::json;
+
+    /// A fresh folder under the system temp dir, removed when dropped.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("discord-mcp-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("inside")).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn client(dir: Option<PathBuf>) -> Discord {
+        Discord::new("t", None).unwrap().with_upload_dir(dir)
+    }
+
+    #[tokio::test]
+    async fn uploads_are_off_without_a_folder() {
+        let err = client(None).read_uploads("a.png").await.unwrap_err();
+        assert!(err.to_string().contains("DISCORD_UPLOAD_DIR"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn uploads_resolve_inside_the_folder_only() {
+        let tmp = TempDir::new("uploads");
+        let root = tmp.0.join("inside");
+        std::fs::write(root.join("shot.png"), b"png").unwrap();
+        std::fs::write(tmp.0.join("secret.txt"), b"no").unwrap();
+        let discord = client(Some(root.clone()));
+
+        let files = discord.read_uploads("shot.png").await.unwrap();
+        assert_eq!(files[0].filename, "shot.png");
+        assert_eq!(files[0].bytes, b"png");
+        let absolute = root.join("shot.png").display().to_string();
+        assert_eq!(discord.read_uploads(&absolute).await.unwrap().len(), 1);
+
+        for escape in [
+            "../secret.txt".to_owned(),
+            tmp.0.join("secret.txt").display().to_string(),
+        ] {
+            let err = discord.read_uploads(&escape).await.unwrap_err();
+            assert!(err.to_string().contains("outside"), "{escape}: {err}");
+        }
+        assert!(discord.read_uploads("missing.png").await.is_err());
+        let many = ["shot.png"; MAX_FILES + 1].join(",");
+        assert!(discord.read_uploads(&many).await.is_err());
+    }
+
+    #[test]
+    fn attachments_go_in_the_message_of_a_forum_post() {
+        let files = [Upload {
+            filename: "a.png".into(),
+            bytes: vec![],
+        }];
+        let plain = with_attachments(&json!({ "content": "hi" }), &files);
+        assert_eq!(
+            plain["attachments"],
+            json!([{ "id": 0, "filename": "a.png" }])
+        );
+        let post = with_attachments(
+            &json!({ "name": "t", "message": { "content": "hi" } }),
+            &files,
+        );
+        assert_eq!(post["message"]["attachments"][0]["filename"], "a.png");
+        assert!(post.get("attachments").is_none());
+    }
 }
