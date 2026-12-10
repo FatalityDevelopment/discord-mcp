@@ -89,7 +89,7 @@ stdio (one process per client session):
 - **Forums:** `create_forum_channel`, `edit_forum_channel`, `list_forum_channels`, `get_forum_channel_info`, `list_forum_tags`, `create_forum_post`, `list_forum_posts`, `modify_forum_post`
 - **Emojis:** `list_emojis`, `get_emoji_details`, `create_emoji`, `edit_emoji`, `delete_emoji`
 
-Additions to upstream tools: `send_message` and `create_forum_post` take an optional `files` list (local files, attached to the message; needs `DISCORD_UPLOAD_DIR`), and `edit_forum_channel` can replace a forum's `tags` (a JSON list; tags that keep their name keep their ID) and set its `defaultReaction`. `get_onboarding` and `update_onboarding` are new: they read and replace the server's onboarding questions and default channels.
+Additions to upstream tools: `send_message` and `create_forum_post` take an optional `files` list (local files, attached to the message; needs `DISCORD_UPLOAD_DIR`), and `edit_forum_channel` can replace a forum's `tags` (a JSON list; tags that keep their name keep their ID) and set its `defaultReaction`. `modify_forum_post` can rename a post (`name`, up to 100 characters). `get_onboarding` and `update_onboarding` are new: they read and replace the server's onboarding questions and default channels.
 
 `set_message_image` is not in the upstream Java server: it shows an image (such as box art) on one of the bot's messages as an embed, without touching the message text, so it also works on messages already at the 2,000-character limit.
 

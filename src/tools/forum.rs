@@ -201,6 +201,8 @@ struct TagSpec {
 /// Most tags a forum can have, and the longest tag name.
 const MAX_TAGS: usize = 20;
 const MAX_TAG_NAME: usize = 20;
+/// Discord's limit on a thread (forum post) name.
+const MAX_POST_TITLE: usize = 100;
 
 /// Emoji fields for a tag or default reaction: a custom emoji (`<:name:id>`,
 /// `name:id`) by ID, anything else as a unicode emoji.
@@ -260,6 +262,9 @@ pub(crate) struct ModifyPostArgs {
     /// Forum post (thread) ID
     #[serde(deserialize_with = "crate::args::string")]
     post_id: String,
+    /// New post title (1-100 characters)
+    #[serde(default, deserialize_with = "crate::args::opt_string")]
+    name: Option<String>,
     /// Lock state (true/false)
     #[serde(default, deserialize_with = "crate::args::opt_bool")]
     locked: Option<bool>,
@@ -491,16 +496,23 @@ impl DiscordMcp {
     }
 
     #[tool(
-        description = "Modify a forum post: lock/unlock, archive/unarchive, pin/unpin, or change applied tags"
+        description = "Modify a forum post: rename it, lock/unlock, archive/unarchive, pin/unpin, or change applied tags"
     )]
     async fn modify_forum_post(&self, Parameters(a): Parameters<ModifyPostArgs>) -> Result<String> {
         let guild = self.discord.guild_id(a.guild_id.as_ref())?;
         let id = required(&a.post_id, "postId")?;
+        let name = a.name.as_deref().map(str::trim);
+        if name.is_some_and(|n| n.is_empty() || n.chars().count() > MAX_POST_TITLE) {
+            return Err(invalid(format!(
+                "name must be 1-{MAX_POST_TITLE} characters"
+            )));
+        }
         let post = guild_channel(&self.discord, &guild, id).await?;
         if !channel_type::is_thread(n(&post, "type")) {
             return Err(invalid(format!("{id} is not a forum post")));
         }
         let mut body = Body::default()
+            .opt("name", name)
             .opt("locked", a.locked)
             .opt("archived", a.archived);
         if let Some(pin) = a.pinned {
@@ -521,7 +533,7 @@ impl DiscordMcp {
             .discord
             .patch(
                 &format!("/channels/{id}"),
-                &body.non_empty("of locked, archived, pinned or tagIds")?,
+                &body.non_empty("of name, locked, archived, pinned or tagIds")?,
                 a.reason.as_deref(),
             )
             .await?;
