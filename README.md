@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/discord.png" alt="The Discord logo" width="800">
+</p>
+
 # discord-mcp (Rust)
 
 A [Model Context Protocol](https://modelcontextprotocol.io) server for the Discord API, written in Rust.
@@ -109,3 +113,5 @@ See [.claude/skills/rust-coding-standards/SKILL.md](.claude/skills/rust-coding-s
 ## License
 
 MIT. Based on SaseQ/discord-mcp.
+
+Discord and its logo are trademarks of Discord Inc. This project is not affiliated with or endorsed by Discord.
